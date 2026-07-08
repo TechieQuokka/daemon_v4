@@ -1,10 +1,12 @@
 //! Protocol B — Pipe flat JSON between Daemon and Module (base spec §6.3). Ported from V3.
+//! V4 adds the stream-attach handshake (DESIGN.md §6).
 
+use crate::types::StreamRole;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 // Daemon -> Module (written to Module stdin)
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum DaemonCmd {
     Init {
@@ -47,6 +49,18 @@ pub enum DaemonCmd {
         code: String,
         message: String,
     },
+    /// Deliver a stream endpoint: the module opens `handle` (a `/proc` fd path) for its `role`
+    /// (producer → write end, consumer → read end), then acks with `ModuleMsg::StreamAttached`.
+    StreamAttach {
+        stream_id: String,
+        role: StreamRole,
+        handle: String,
+    },
+    /// Tell a module its stream is gone (peer crashed, or `stream.close`) so it releases its fd.
+    StreamClosed {
+        stream_id: String,
+        reason: String,
+    },
 }
 
 impl DaemonCmd {
@@ -64,11 +78,11 @@ impl DaemonCmd {
 }
 
 // Module -> Daemon (read from Module stdout)
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ModuleMsg {
     InitComplete,
-    Ack { #[allow(dead_code)] id: String },
+    Ack { id: String },
     Error { id: String, code: String, message: String },
     Response { id: String, data: Option<Value> },
     Publish { topic: String, metadata: Option<Value> },
@@ -78,6 +92,24 @@ pub enum ModuleMsg {
     ShmCreate { size: u64 },
     ShmOpen { key: String },
     ShmRelease { key: String },
+    /// Ack that the module has opened its stream endpoint fd (DESIGN.md §6.2 step 3).
+    StreamAttached { stream_id: String },
+}
+
+impl ModuleMsg {
+    /// Serialize to a newline-terminated JSON line for the module's stdout. Mirror of
+    /// [`DaemonCmd::serialize_line`]; used by the Module SDK's writer task.
+    pub fn serialize_line(&self) -> String {
+        let mut s = match serde_json::to_string(self) {
+            Ok(json) => json,
+            Err(e) => {
+                tracing::error!("ModuleMsg serialization failed: {}", e);
+                r#"{"type":"error","id":"_internal","code":"SERIALIZE_ERROR","message":"serialization failed"}"#.to_string()
+            }
+        };
+        s.push('\n');
+        s
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -107,6 +139,7 @@ pub fn module_msg_channel(msg: &ModuleMsg) -> u8 {
         | ModuleMsg::ShmCreate { .. }
         | ModuleMsg::ShmOpen { .. }
         | ModuleMsg::ShmRelease { .. }
+        | ModuleMsg::StreamAttached { .. }
         | ModuleMsg::SubscribeRequest { .. }
         | ModuleMsg::UnsubscribeRequest { .. } => 0,
         ModuleMsg::Response { .. } | ModuleMsg::Error { .. } => 1,
@@ -129,6 +162,41 @@ mod tests {
         assert!(line.ends_with('\n'));
         assert!(line.contains("\"cmd\":\"init\""));
         assert!(line.contains("\"module_name\":\"calc\""));
+    }
+
+    #[test]
+    fn daemon_cmd_command_deserialize_flatten_payload() {
+        // The Module SDK reads DaemonCmd off stdin; the flattened `payload` must round-trip so the
+        // handler receives the command args. Guards the internal-tag + `#[serde(flatten)]` combo.
+        let cmd = DaemonCmd::Command { id: "id-1".into(), from: "ctrl".into(), action: "add".into(), payload: json!({"a": 1, "b": 2}) };
+        let line = cmd.serialize_line();
+        let parsed: DaemonCmd = serde_json::from_str(line.trim()).unwrap();
+        match parsed {
+            DaemonCmd::Command { id, from, action, payload } => {
+                assert_eq!(id, "id-1");
+                assert_eq!(from, "ctrl");
+                assert_eq!(action, "add");
+                assert_eq!(payload["a"], 1);
+                assert_eq!(payload["b"], 2);
+                // The tag/id/from/action keys must NOT leak into the flattened payload.
+                assert!(payload.get("cmd").is_none());
+                assert!(payload.get("action").is_none());
+            }
+            _ => panic!("expected Command"),
+        }
+    }
+
+    #[test]
+    fn daemon_cmd_stream_attach_deserialize() {
+        let parsed: DaemonCmd = serde_json::from_str(r#"{"cmd":"stream_attach","stream_id":"s-1","role":"consumer","handle":"/proc/1/fd/9"}"#).unwrap();
+        match parsed {
+            DaemonCmd::StreamAttach { stream_id, role, handle } => {
+                assert_eq!(stream_id, "s-1");
+                assert_eq!(role, crate::types::StreamRole::Consumer);
+                assert_eq!(handle, "/proc/1/fd/9");
+            }
+            _ => panic!("expected StreamAttach"),
+        }
     }
 
     #[test]
@@ -187,9 +255,26 @@ mod tests {
             ModuleMsg::ShmRelease { key: "k".into() },
             ModuleMsg::SubscribeRequest { topic: "t".into() },
             ModuleMsg::UnsubscribeRequest { topic: "t".into() },
+            ModuleMsg::StreamAttached { stream_id: "s".into() },
         ];
         for msg in ch0_msgs {
             assert_eq!(module_msg_channel(&msg), 0, "expected ch0 for {:?}", msg);
         }
+    }
+
+    #[test]
+    fn daemon_cmd_stream_attach_serialize() {
+        use crate::types::StreamRole;
+        let cmd = DaemonCmd::StreamAttach { stream_id: "s-1".into(), role: StreamRole::Producer, handle: "/proc/1/fd/7".into() };
+        let line = cmd.serialize_line();
+        assert!(line.contains("\"cmd\":\"stream_attach\""));
+        assert!(line.contains("\"role\":\"producer\""));
+        assert!(line.contains("\"handle\":\"/proc/1/fd/7\""));
+    }
+
+    #[test]
+    fn module_msg_parse_stream_attached() {
+        let msg: ModuleMsg = serde_json::from_str(r#"{"type":"stream_attached","stream_id":"s-1"}"#).unwrap();
+        assert!(matches!(msg, ModuleMsg::StreamAttached { .. }));
     }
 }

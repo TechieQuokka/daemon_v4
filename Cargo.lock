@@ -36,6 +36,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
 
 [[package]]
+name = "controller-sdk"
+version = "4.0.0"
+dependencies = [
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+ "wire",
+]
+
+[[package]]
 name = "daemon"
 version = "4.0.0"
 dependencies = [
@@ -48,6 +60,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "wire",
 ]
 
 [[package]]
@@ -185,6 +198,16 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys",
+]
+
+[[package]]
+name = "module-sdk"
+version = "4.0.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "tokio",
+ "wire",
 ]
 
 [[package]]
@@ -661,6 +684,16 @@ name = "winnow"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0592e1c9d151f854e6fd382574c3a0855250e1d9b2f99d9281c6e6391af352f1"
+
+[[package]]
+name = "wire"
+version = "4.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tracing",
+]
 
 [[package]]
 name = "zmij"

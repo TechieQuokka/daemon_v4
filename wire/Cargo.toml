@@ -1,0 +1,15 @@
+# Shared wire-protocol crate: the single source of truth for the Daemon <-> Controller (Protocol A)
+# and Daemon <-> Module (Protocol B) contracts, plus the small shared domain types (ModuleType,
+# StreamRole), error codes, and topic matching. The daemon and BOTH SDKs depend on this crate so
+# the wire format can never silently drift between the two sides.
+[package]
+name = "wire"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

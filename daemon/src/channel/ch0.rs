@@ -11,6 +11,7 @@ pub mod heartbeat;
 pub mod module_lifecycle;
 pub mod module_msg;
 pub mod status;
+pub mod stream;
 pub mod subscription;
 
 use crate::actor::Handles;
@@ -123,6 +124,12 @@ async fn handle_from_controller(controller_id: String, envelope: Envelope, handl
         SystemAction::DaemonShutdown => {
             shutdown::handle_daemon_shutdown(&controller_id, &envelope, handles).await;
         }
+        SystemAction::StreamOpen { producer, consumer } => {
+            stream::handle_stream_open(&controller_id, &envelope, producer, consumer, handles).await;
+        }
+        SystemAction::StreamClose { stream_id } => {
+            stream::handle_stream_close(&controller_id, &envelope, &stream_id, handles).await;
+        }
     }
 }
 
@@ -136,6 +143,7 @@ async fn handle_from_module(module_id: String, msg: ModuleMsg, handles: &Handles
         ModuleMsg::ShmRelease { key } => module_msg::handle_shm_release(&key, handles).await,
         ModuleMsg::SubscribeRequest { topic } => module_msg::handle_subscribe_request(&module_id, &topic, handles).await,
         ModuleMsg::UnsubscribeRequest { topic } => module_msg::handle_unsubscribe_request(&module_id, &topic, handles).await,
+        ModuleMsg::StreamAttached { stream_id } => stream::handle_stream_attached(&module_id, &stream_id, handles).await,
         _ => tracing::warn!(module = %module_id, "unexpected message type on ch0 from module"),
     }
 }

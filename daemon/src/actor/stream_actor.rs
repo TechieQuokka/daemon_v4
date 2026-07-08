@@ -1,7 +1,8 @@
 //! Stream actor: owns the `StreamRegistry` exclusively and performs the fd closes the registry
 //! defers to it (DESIGN.md §6). New in V4.
 
-use crate::stream::{AttachOutcome, StreamRegistry, StreamRole, StreamState};
+use crate::stream::{AttachOutcome, StreamRegistry, StreamState};
+use crate::types::StreamRole;
 use std::os::unix::io::RawFd;
 use tokio::sync::{mpsc, oneshot};
 
