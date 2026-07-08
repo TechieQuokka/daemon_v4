@@ -1,0 +1,27 @@
+# Daemon V4 workspace.
+# See DESIGN.md for the architecture this implements.
+[workspace]
+resolver = "3"
+members = ["daemon"]
+
+[workspace.package]
+version = "4.0.0"
+edition = "2024"
+publish = false
+
+# Centralized dependency versions. Individual crates opt in with `<crate>.workspace = true`.
+# Kept at the latest stable major of each crate (see DESIGN.md principle: current, maintained deps).
+# NOTE: no YAML crate here yet — serde_yaml is deprecated/unmaintained; the config (Phase 1)
+# will pick a maintained replacement (serde-saphyr is the current front-runner).
+[workspace.dependencies]
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Config format: TOML. The Rust YAML ecosystem is unmaintained in 2026 (serde_yaml archived,
+# serde_yml unmaintained); TOML has a mature, first-class crate and no legacy config to migrate.
+toml = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
+uuid = { version = "1", features = ["v4"] }
+libc = "0.2"

@@ -1,0 +1,39 @@
+# Daemon V4 runtime configuration (base spec §7.1).
+# Read once at startup, immutable at runtime. Defines infrastructure params + the module
+# registry (metadata only — the daemon never spawns modules from this file; all starts are
+# initiated by a controller via module.start).
+
+[infrastructure]
+port = 9000
+shutdown_timeout = 30
+log_level = "info"
+heartbeat_interval = 30
+max_connections = 64
+
+[channels]
+# Channel 0 (system) is sized generously so system traffic never blocks on business load.
+channel_0_capacity = 256
+channel_1_capacity = 256
+channel_2_capacity = 256
+
+[sieve]
+module_capacity = 64
+shm_capacity = 64
+shm_max_size = 1048576  # 1 MiB per region
+
+[bus]
+queue_capacity = 1024  # per-subscriber ring buffer
+
+[auth]
+enabled = true
+
+[[auth.tokens]]
+name = "my_controller"
+token = "secret_token"
+
+# Module registry — metadata only. Example:
+# [[modules]]
+# name = "calc"
+# path = "/path/to/calc"
+# type = "persistent"      # or "demand"
+# config = { precision = 2 }
