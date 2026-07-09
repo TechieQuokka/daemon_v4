@@ -1,0 +1,18 @@
+# Python Module SDK (DESIGN.md 8) — the Python twin of the Rust `module-sdk`. A module
+# author writes async handlers on a `Module` and calls `.run()`; the SDK owns the asyncio
+# loop and the Protocol B ceremony. Pure standard library — no third-party dependencies —
+# so a module ships with just an interpreter.
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "daemon-module-sdk"
+version = "4.0.0"
+description = "Python Module SDK for Daemon V4 — write daemon modules with async handlers."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/module_sdk"]

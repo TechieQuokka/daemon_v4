@@ -265,6 +265,18 @@ data**, so a module developer never touches the raw ceremony:
   readable/writable stream handle (`write(chunk)` / `read()`), hiding the fd and the `/proc`
   open.
 
+### 8.1 Python Module SDK (§11 "language priority")
+
+A second Module SDK in Python (`python-module-sdk`, import `module_sdk`), the language twin of
+the Rust one. Same design — async handlers, a single serialized stdout writer, per-command
+concurrency — expressed in **asyncio**, and **pure standard library** (`asyncio`/`mmap`/`os`, no
+third-party deps). It speaks the identical newline-JSON Protocol B, so a Python module is
+indistinguishable from a Rust one on the wire: the Rust Controller SDK e2e drives the Python
+`streamer` example through call / stream / events / shm-relay unchanged. Handlers are registered
+as decorators (`@module.on_command("add")`), shm buffers expose a `memoryview`, and stream
+endpoints are asyncio pipes (`StreamWriter`/`StreamReader`). The daemon launches it as any other
+module (`Command::new(path)` on an executable script), so nothing daemon-side is Python-aware.
+
 ---
 
 ## 9. What Carries Over From V3
@@ -314,8 +326,10 @@ analysis" trap of copying stateful code we don't fully re-understand.
 
 ## 11. Open Questions
 
-- **Language priority.** Rust first (the daemon is Rust; dogfood the Controller SDK in Rust),
-  Python second? The base spec lists Python + Rust as priority Module languages.
+- **Language priority — RESOLVED (§8.1).** Rust first (daemon + both SDKs), Python second: the
+  Module SDK now also exists in Python (`python-module-sdk`), proven wire-compatible against the
+  Rust Controller SDK. A Python *Controller* SDK remains possible future work but is lower value
+  (controllers are typically the app being built, not a reusable module).
 - **`stream_id` namespacing across multiple Controllers — RESOLVED (§6.3/§6.4).** Streams are owned
   by the opening controller: only the owner may close one, others get `STREAM_NOT_FOUND`, and a
   controller's streams are torn down on its disconnect. `shm` keys are deliberately *not*
