@@ -11,11 +11,11 @@ pub mod stream;
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use wire::proto_b::{DaemonCmd, ModuleMsg};
 use wire::topic;
@@ -28,12 +28,20 @@ pub use wire::proto_b::LogLevel;
 // ModuleContext — the async API handed to every handler
 // ---------------------------------------------------------------------------
 
+/// Resolved shm reply handed back to an awaiting `shm_create`/`shm_open` caller: `(key, handle)` on
+/// success, or the daemon's error text.
+type ShmReply = Result<(String, String), String>;
+/// Correlation map from a request id to the caller awaiting the daemon's shm reply. Mirrors the
+/// Controller SDK's pending-oneshot map (id-correlation is the symmetric pattern across both SDKs).
+type ShmPending = Arc<Mutex<HashMap<String, oneshot::Sender<ShmReply>>>>;
+
 /// Cloneable, thread-safe handle a handler uses to talk back to the daemon. Every write is funneled
 /// through an internal channel to the single stdout writer task, so output never interleaves.
 #[derive(Clone)]
 pub struct ModuleContext {
     pub name: String,
     out_tx: mpsc::Sender<String>,
+    shm_pending: ShmPending,
 }
 
 impl ModuleContext {
@@ -59,16 +67,43 @@ impl ModuleContext {
         self.write(&ModuleMsg::UnsubscribeRequest { topic: pattern.to_string() }).await;
     }
 
-    pub async fn shm_create(&self, size: u64) {
-        self.write(&ModuleMsg::ShmCreate { size }).await;
+    /// Create a shared-memory segment and await the daemon's reply, yielding a writable buffer
+    /// mapped and ready. The returned [`ShmBuffer`] carries its `key()` so the handler can put it in
+    /// its command response for the Controller to relay to the consumer (DESIGN.md §4, §8). The fd is
+    /// auto-unmapped and closed on drop. Returns the daemon's error text on failure so `?` composes
+    /// with a handler's `Result<Value, String>`.
+    pub async fn shm_create(&self, size: u64) -> Result<ShmBuffer, String> {
+        let (key, handle) = self.shm_request(ModuleMsg::ShmCreate { id: String::new(), size }).await?;
+        shm::open_rw(&handle, key)
     }
 
-    pub async fn shm_open(&self, key: &str) {
-        self.write(&ModuleMsg::ShmOpen { key: key.to_string() }).await;
+    /// Open an existing shared-memory segment by key and await the daemon's reply, yielding a
+    /// read-only buffer. Auto-closed on drop. Error text on failure (unknown/released key).
+    pub async fn shm_open(&self, key: &str) -> Result<ShmReadBuffer, String> {
+        let (key, handle) = self.shm_request(ModuleMsg::ShmOpen { id: String::new(), key: key.to_string() }).await?;
+        shm::open_ro(&handle, key)
     }
 
+    /// Release a shared-memory segment. Fire-and-forget — the daemon sends no reply.
     pub async fn shm_release(&self, key: &str) {
         self.write(&ModuleMsg::ShmRelease { key: key.to_string() }).await;
+    }
+
+    /// Register a oneshot under a fresh id, stamp that id into the request, send it, and await the
+    /// daemon's `(key, handle)` reply. Shared by `shm_create` and `shm_open`.
+    async fn shm_request(&self, mut msg: ModuleMsg) -> ShmReply {
+        let id = uuid::Uuid::new_v4().to_string();
+        match &mut msg {
+            ModuleMsg::ShmCreate { id: slot, .. } | ModuleMsg::ShmOpen { id: slot, .. } => *slot = id.clone(),
+            _ => return Err("shm_request: unexpected message type".to_string()),
+        }
+        let (tx, rx) = oneshot::channel();
+        self.shm_pending.lock().unwrap().insert(id, tx);
+        self.write(&msg).await;
+        match rx.await {
+            Ok(reply) => reply,
+            Err(_) => Err("shm: daemon closed before reply".to_string()),
+        }
     }
 
     pub async fn log(&self, level: LogLevel, message: &str) {
@@ -90,8 +125,6 @@ type InitHandler = Box<dyn Fn(Arc<ModuleContext>, Value) -> Pin<Box<dyn Future<O
 type CommandHandler = Box<dyn Fn(Arc<ModuleContext>, String, Value) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send>> + Send + Sync>;
 type EventHandler = Box<dyn Fn(Arc<ModuleContext>, String, Value) -> BoxFuture + Send + Sync>;
 type ShutdownHandler = Box<dyn Fn(Arc<ModuleContext>) -> BoxFuture + Send + Sync>;
-type ShmCreatedHandler = Box<dyn Fn(Arc<ModuleContext>, String, ShmBuffer) + Send + Sync>;
-type ShmFdHandler = Box<dyn Fn(Arc<ModuleContext>, String, ShmReadBuffer) + Send + Sync>;
 type StreamHandler = Box<dyn Fn(Arc<ModuleContext>, String, StreamEndpoint) -> BoxFuture + Send + Sync>;
 
 // ---------------------------------------------------------------------------
@@ -105,8 +138,6 @@ pub struct ModuleBuilder {
     on_shutdown: Option<ShutdownHandler>,
     command_handlers: HashMap<String, Arc<CommandHandler>>,
     event_handlers: Vec<(String, Arc<EventHandler>)>,
-    on_shm_created: Option<Arc<ShmCreatedHandler>>,
-    on_shm_fd: Option<Arc<ShmFdHandler>>,
     on_stream: Option<Arc<StreamHandler>>,
 }
 
@@ -153,22 +184,6 @@ impl ModuleBuilder {
         self
     }
 
-    pub fn on_shm_created<F>(mut self, f: F) -> Self
-    where
-        F: Fn(Arc<ModuleContext>, String, ShmBuffer) + Send + Sync + 'static,
-    {
-        self.on_shm_created = Some(Arc::new(Box::new(f)));
-        self
-    }
-
-    pub fn on_shm_fd<F>(mut self, f: F) -> Self
-    where
-        F: Fn(Arc<ModuleContext>, String, ShmReadBuffer) + Send + Sync + 'static,
-    {
-        self.on_shm_fd = Some(Arc::new(Box::new(f)));
-        self
-    }
-
     /// Register the handler invoked when the daemon attaches a stream endpoint (DESIGN.md §6).
     /// The SDK opens the fd, acks the daemon, then hands the handler a directional [`StreamEndpoint`].
     pub fn on_stream<F, Fut>(mut self, f: F) -> Self
@@ -184,7 +199,7 @@ impl ModuleBuilder {
     /// Start the async message loop. Runs until the daemon sends `shutdown` or stdin closes.
     pub async fn run(self) -> ! {
         let (out_tx, mut out_rx) = mpsc::channel::<String>(256);
-        let ctx = Arc::new(ModuleContext { name: self.name.clone(), out_tx });
+        let ctx = Arc::new(ModuleContext { name: self.name.clone(), out_tx, shm_pending: ShmPending::default() });
 
         // Stdout writer task — the single point through which all module output is serialized.
         tokio::spawn(async move {
@@ -199,8 +214,6 @@ impl ModuleBuilder {
 
         let command_handlers = Arc::new(self.command_handlers);
         let event_handlers = Arc::new(self.event_handlers);
-        let on_shm_created = self.on_shm_created;
-        let on_shm_fd = self.on_shm_fd;
         let on_stream = self.on_stream;
         let on_shutdown: Option<Arc<ShutdownHandler>> = self.on_shutdown.map(Arc::new);
 
@@ -279,29 +292,25 @@ impl ModuleBuilder {
 
                 DaemonCmd::Heartbeat { .. } => {}
 
-                DaemonCmd::ShmError { key, code, message } => {
-                    ctx.log(LogLevel::Warn, &format!("shm error [key='{key}']: {code} - {message}")).await;
+                // Resolve the awaiting `shm_create`/`shm_open` caller by correlation id. The caller
+                // performs the mmap (it knows rw vs ro); the run loop just delivers (key, handle).
+                DaemonCmd::ShmCreated { id, key, handle } | DaemonCmd::ShmFd { id, key, handle } => {
+                    if let Some(tx) = ctx.shm_pending.lock().unwrap().remove(&id) {
+                        let _ = tx.send(Ok((key, handle)));
+                    }
+                }
+
+                DaemonCmd::ShmError { id, key, code, message } => {
+                    let waiter = ctx.shm_pending.lock().unwrap().remove(&id);
+                    match waiter {
+                        Some(tx) => {
+                            let _ = tx.send(Err(format!("{code}: {message}")));
+                        }
+                        None => ctx.log(LogLevel::Warn, &format!("shm error [key='{key}']: {code} - {message}")).await,
+                    }
                 }
 
                 DaemonCmd::Shutdown { .. } => shutdown_and_exit(&on_shutdown, &ctx, 0).await,
-
-                DaemonCmd::ShmCreated { key, handle } => {
-                    if let Some(f) = &on_shm_created {
-                        match shm::open_rw(&handle) {
-                            Ok(buf) => f(ctx.clone(), key, buf),
-                            Err(e) => ctx.log(LogLevel::Warn, &format!("shm_created: failed to open '{handle}': {e}")).await,
-                        }
-                    }
-                }
-
-                DaemonCmd::ShmFd { key, handle } => {
-                    if let Some(f) = &on_shm_fd {
-                        match shm::open_ro(&handle) {
-                            Ok(buf) => f(ctx.clone(), key, buf),
-                            Err(e) => ctx.log(LogLevel::Warn, &format!("shm_fd: failed to open '{handle}': {e}")).await,
-                        }
-                    }
-                }
 
                 // Open the stream fd, ack the daemon (§6.2 step 3), then dispatch to on_stream.
                 DaemonCmd::StreamAttach { stream_id, role, handle } => {

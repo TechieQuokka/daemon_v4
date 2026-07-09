@@ -41,14 +41,14 @@ pub fn handle_log(module_id: &str, level: LogLevel, message: &str) {
     }
 }
 
-pub async fn handle_shm_create(module_id: &str, size: u64, handles: &Handles) {
+pub async fn handle_shm_create(module_id: &str, id: &str, size: u64, handles: &Handles) {
     let stdin_tx = handles.modules.get_stdin_tx(module_id).await;
 
     let max = handles.config.sieve.shm_max_size;
     if size > max {
         tracing::warn!(module = %module_id, error = %ErrorCode::ShmSizeExceeded, "shm_create rejected: size {size} exceeds max {max}");
         if let Some(tx) = stdin_tx {
-            let cmd = DaemonCmd::ShmError { key: String::new(), code: ErrorCode::ShmSizeExceeded.to_string(), message: format!("requested size {size} exceeds max {max}") };
+            let cmd = DaemonCmd::ShmError { id: id.to_string(), key: String::new(), code: ErrorCode::ShmSizeExceeded.to_string(), message: format!("requested size {size} exceeds max {max}") };
             let _ = tx.try_send(cmd.serialize_line());
         }
         return;
@@ -59,32 +59,32 @@ pub async fn handle_shm_create(module_id: &str, size: u64, handles: &Handles) {
             let key = uuid::Uuid::new_v4().to_string();
             handles.shm.register(key.clone(), fd).await;
             if let Some(tx) = stdin_tx {
-                let _ = tx.try_send(DaemonCmd::ShmCreated { key, handle }.serialize_line());
+                let _ = tx.try_send(DaemonCmd::ShmCreated { id: id.to_string(), key, handle }.serialize_line());
             }
         }
         Err(e) => {
             tracing::error!(module = %module_id, "shm_create failed: {e}");
             if let Some(tx) = stdin_tx {
-                let cmd = DaemonCmd::ShmError { key: String::new(), code: "SHM_CREATE_FAILED".to_string(), message: e.to_string() };
+                let cmd = DaemonCmd::ShmError { id: id.to_string(), key: String::new(), code: "SHM_CREATE_FAILED".to_string(), message: e.to_string() };
                 let _ = tx.try_send(cmd.serialize_line());
             }
         }
     }
 }
 
-pub async fn handle_shm_open(module_id: &str, key: &str, handles: &Handles) {
+pub async fn handle_shm_open(module_id: &str, id: &str, key: &str, handles: &Handles) {
     let handle_opt = handles.shm.get_active(key).await.map(|(_, handle)| handle);
     let stdin_tx = handles.modules.get_stdin_tx(module_id).await;
     match handle_opt {
         Some(handle) => {
             if let Some(tx) = stdin_tx {
-                let _ = tx.try_send(DaemonCmd::ShmFd { key: key.to_string(), handle }.serialize_line());
+                let _ = tx.try_send(DaemonCmd::ShmFd { id: id.to_string(), key: key.to_string(), handle }.serialize_line());
             }
         }
         None => {
             tracing::warn!(module = %module_id, error = %ErrorCode::ShmKeyNotFound, "shm_open: key '{key}' not found or released");
             if let Some(tx) = stdin_tx {
-                let cmd = DaemonCmd::ShmError { key: key.to_string(), code: ErrorCode::ShmKeyNotFound.to_string(), message: "shared memory key not found or released".to_string() };
+                let cmd = DaemonCmd::ShmError { id: id.to_string(), key: key.to_string(), code: ErrorCode::ShmKeyNotFound.to_string(), message: "shared memory key not found or released".to_string() };
                 let _ = tx.try_send(cmd.serialize_line());
             }
         }

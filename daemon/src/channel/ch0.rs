@@ -138,8 +138,8 @@ async fn handle_from_module(module_id: String, msg: ModuleMsg, handles: &Handles
         ModuleMsg::InitComplete => module_msg::handle_init_complete(&module_id, handles).await,
         ModuleMsg::Ack { .. } => {} // Daemon-internal acknowledgement — not forwarded.
         ModuleMsg::Log { level, message } => module_msg::handle_log(&module_id, level, &message),
-        ModuleMsg::ShmCreate { size } => module_msg::handle_shm_create(&module_id, size, handles).await,
-        ModuleMsg::ShmOpen { key } => module_msg::handle_shm_open(&module_id, &key, handles).await,
+        ModuleMsg::ShmCreate { id, size } => module_msg::handle_shm_create(&module_id, &id, size, handles).await,
+        ModuleMsg::ShmOpen { id, key } => module_msg::handle_shm_open(&module_id, &id, &key, handles).await,
         ModuleMsg::ShmRelease { key } => module_msg::handle_shm_release(&key, handles).await,
         ModuleMsg::SubscribeRequest { topic } => module_msg::handle_subscribe_request(&module_id, &topic, handles).await,
         ModuleMsg::UnsubscribeRequest { topic } => module_msg::handle_unsubscribe_request(&module_id, &topic, handles).await,

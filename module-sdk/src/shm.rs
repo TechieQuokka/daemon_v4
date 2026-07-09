@@ -4,10 +4,14 @@
 //! module developer never touches `mmap`/`munmap` ceremony.
 
 /// Writable shared-memory buffer. Unmaps and closes its fd on drop.
+///
+/// Carries the daemon-issued `key` so a command handler can surface it in its response for the
+/// Controller to relay to the consuming module (DESIGN.md §4, §8 — the module-driven shm relay).
 pub struct ShmBuffer {
     ptr: *mut u8,
     len: usize,
     fd: libc::c_int,
+    key: String,
 }
 
 // SAFETY: the buffer owns its mapping exclusively; the raw pointer is only dereferenced through
@@ -18,6 +22,11 @@ impl ShmBuffer {
     pub fn as_mut_slice(&mut self) -> &mut [u8] {
         // SAFETY: ptr/len come from a successful mmap and stay valid until drop.
         unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
+    }
+
+    /// The daemon-issued key identifying this segment; return it to the Controller to relay.
+    pub fn key(&self) -> &str {
+        &self.key
     }
 
     pub fn len(&self) -> usize {
@@ -44,6 +53,7 @@ pub struct ShmReadBuffer {
     ptr: *const u8,
     len: usize,
     fd: libc::c_int,
+    key: String,
 }
 
 // SAFETY: see `ShmBuffer` — read-only mapping, dereferenced only through `&self`.
@@ -53,6 +63,11 @@ impl ShmReadBuffer {
     pub fn as_slice(&self) -> &[u8] {
         // SAFETY: ptr/len come from a successful mmap and stay valid until drop.
         unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+
+    /// The key this read buffer was opened with.
+    pub fn key(&self) -> &str {
+        &self.key
     }
 
     pub fn len(&self) -> usize {
@@ -74,7 +89,7 @@ impl Drop for ShmReadBuffer {
     }
 }
 
-pub(crate) fn open_rw(path: &str) -> Result<ShmBuffer, String> {
+pub(crate) fn open_rw(path: &str, key: String) -> Result<ShmBuffer, String> {
     use std::os::unix::io::IntoRawFd;
     let file = std::fs::OpenOptions::new().read(true).write(true).open(path).map_err(|e| e.to_string())?;
     let len = file.metadata().map_err(|e| e.to_string())?.len() as usize;
@@ -88,10 +103,10 @@ pub(crate) fn open_rw(path: &str) -> Result<ShmBuffer, String> {
         unsafe { libc::close(fd) };
         return Err("mmap failed".to_string());
     }
-    Ok(ShmBuffer { ptr: ptr as *mut u8, len, fd })
+    Ok(ShmBuffer { ptr: ptr as *mut u8, len, fd, key })
 }
 
-pub(crate) fn open_ro(path: &str) -> Result<ShmReadBuffer, String> {
+pub(crate) fn open_ro(path: &str, key: String) -> Result<ShmReadBuffer, String> {
     use std::os::unix::io::IntoRawFd;
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let len = file.metadata().map_err(|e| e.to_string())?.len() as usize;
@@ -105,5 +120,5 @@ pub(crate) fn open_ro(path: &str) -> Result<ShmReadBuffer, String> {
         unsafe { libc::close(fd) };
         return Err("mmap failed".to_string());
     }
-    Ok(ShmReadBuffer { ptr: ptr as *const u8, len, fd })
+    Ok(ShmReadBuffer { ptr: ptr as *const u8, len, fd, key })
 }

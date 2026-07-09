@@ -26,11 +26,16 @@ pub enum DaemonCmd {
         publisher: String,
         timestamp: u64,
     },
+    /// Reply to `ModuleMsg::ShmCreate`; `id` echoes the request so the Module SDK can resolve the
+    /// awaiting `shm_create` caller (symmetric with the Controller SDK's id-correlation).
     ShmCreated {
+        id: String,
         key: String,
         handle: String,
     },
+    /// Reply to `ModuleMsg::ShmOpen`; `id` echoes the request (see [`DaemonCmd::ShmCreated`]).
     ShmFd {
+        id: String,
         key: String,
         handle: String,
     },
@@ -44,7 +49,10 @@ pub enum DaemonCmd {
         force: bool,
         timeout: u64,
     },
+    /// Failure reply to `ShmCreate`/`ShmOpen`; `id` echoes the request so the caller's future
+    /// resolves with the error. `id` is empty for a create failure that has no key yet.
     ShmError {
+        id: String,
         key: String,
         code: String,
         message: String,
@@ -89,8 +97,11 @@ pub enum ModuleMsg {
     SubscribeRequest { topic: String },
     UnsubscribeRequest { topic: String },
     Log { level: LogLevel, message: String },
-    ShmCreate { size: u64 },
-    ShmOpen { key: String },
+    /// Request a new shm segment; `id` correlates the eventual `DaemonCmd::ShmCreated` reply.
+    ShmCreate { id: String, size: u64 },
+    /// Open an existing shm segment by key; `id` correlates the `DaemonCmd::ShmFd` reply.
+    ShmOpen { id: String, key: String },
+    /// Release a shm segment. Fire-and-forget — no reply, so no correlation id.
     ShmRelease { key: String },
     /// Ack that the module has opened its stream endpoint fd (DESIGN.md §6.2 step 3).
     StreamAttached { stream_id: String },
@@ -250,8 +261,8 @@ mod tests {
             ModuleMsg::InitComplete,
             ModuleMsg::Ack { id: "x".into() },
             ModuleMsg::Log { level: LogLevel::Info, message: "hi".into() },
-            ModuleMsg::ShmCreate { size: 100 },
-            ModuleMsg::ShmOpen { key: "k".into() },
+            ModuleMsg::ShmCreate { id: "r1".into(), size: 100 },
+            ModuleMsg::ShmOpen { id: "r2".into(), key: "k".into() },
             ModuleMsg::ShmRelease { key: "k".into() },
             ModuleMsg::SubscribeRequest { topic: "t".into() },
             ModuleMsg::UnsubscribeRequest { topic: "t".into() },
@@ -270,6 +281,24 @@ mod tests {
         assert!(line.contains("\"cmd\":\"stream_attach\""));
         assert!(line.contains("\"role\":\"producer\""));
         assert!(line.contains("\"handle\":\"/proc/1/fd/7\""));
+    }
+
+    #[test]
+    fn shm_create_reply_id_roundtrip() {
+        // The request id must survive to the reply so the Module SDK can resolve the awaiting caller.
+        let req = ModuleMsg::ShmCreate { id: "req-7".into(), size: 4096 };
+        let line = req.serialize_line();
+        assert!(line.contains("\"id\":\"req-7\""));
+        let reply: DaemonCmd =
+            serde_json::from_str(r#"{"cmd":"shm_created","id":"req-7","key":"k-1","handle":"/proc/1/fd/5"}"#).unwrap();
+        match reply {
+            DaemonCmd::ShmCreated { id, key, handle } => {
+                assert_eq!(id, "req-7");
+                assert_eq!(key, "k-1");
+                assert_eq!(handle, "/proc/1/fd/5");
+            }
+            _ => panic!("expected ShmCreated"),
+        }
     }
 
     #[test]

@@ -207,6 +207,7 @@ dependencies = [
  "libc",
  "serde_json",
  "tokio",
+ "uuid",
  "wire",
 ]
 

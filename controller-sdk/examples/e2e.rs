@@ -44,7 +44,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(_) => return Err("timed out waiting for event".into()),
     }
 
-    // 4. error unification: a bad call surfaces as a typed DaemonError via `?`-friendly matching.
+    // 4. shm relay path (DESIGN.md §4/§8): producer creates+writes a segment and returns the key;
+    //    the Controller relays that key to the consumer, which opens+reads it. Daemon never sees the
+    //    bytes — it only brokered the segment. The Controller has NO shm verb: it just relays a key.
+    const BLOB: &str = "large blob via shared memory";
+    let made = ctrl.call("prod", "make_blob", json!({ "text": BLOB })).await?;
+    let key = made["key"].as_str().ok_or("make_blob returned no key")?;
+    println!("call prod make_blob -> key={key} len={}", made["len"]);
+    let read = ctrl.call("cons", "read_blob", json!({ "key": key })).await?;
+    println!("call cons read_blob -> {read}");
+    assert_eq!(read["content"], BLOB);
+
+    // 5. error unification: a bad call surfaces as a typed DaemonError via `?`-friendly matching.
     match ctrl.call("nonexistent", "x", json!({})).await {
         Err(e) if e.is_code("MODULE_NOT_FOUND") => println!("expected error -> {e}"),
         other => return Err(format!("unexpected call result: {other:?}").into()),
