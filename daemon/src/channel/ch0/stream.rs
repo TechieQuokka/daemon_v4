@@ -6,6 +6,7 @@
 //! the producer's EOF can reach the consumer. The daemon never touches the payload bytes.
 
 use crate::actor::Handles;
+use crate::actor::stream_actor::CloseResult;
 use crate::channel::send_to_controller;
 use crate::error::ErrorCode;
 use crate::module::ModuleStatus;
@@ -48,7 +49,7 @@ pub async fn handle_stream_open(controller_id: &str, envelope: &Envelope, produc
     };
 
     let stream_id = uuid::Uuid::new_v4().to_string();
-    if !handles.streams.open(stream_id.clone(), producer.clone(), consumer.clone(), pipe.read_fd, pipe.write_fd).await {
+    if !handles.streams.open(stream_id.clone(), controller_id.to_string(), producer.clone(), consumer.clone(), pipe.read_fd, pipe.write_fd).await {
         // Lost the capacity race between the pre-check and insert; the daemon still holds these
         // fds (not registered), so it must close them itself here.
         close_unregistered(pipe.read_fd, pipe.write_fd);
@@ -65,18 +66,19 @@ pub async fn handle_stream_open(controller_id: &str, envelope: &Envelope, produc
 }
 
 pub async fn handle_stream_close(controller_id: &str, envelope: &Envelope, stream_id: &str, handles: &Handles) {
-    // Capture the endpoints before removal so both peers can be told to release their fds.
-    let endpoints = handles.streams.get_endpoints(stream_id).await;
-    if !handles.streams.close(stream_id).await {
-        reply_err(handles, controller_id, envelope, &ErrorCode::StreamNotFound, "stream not found").await;
-        return;
+    // Only the controller that opened the stream may close it. A stream owned by another controller
+    // is reported as "not found" — a controller cannot even confirm another's stream ids exist.
+    match handles.streams.close_by_owner(stream_id, controller_id).await {
+        CloseResult::NotFound | CloseResult::Denied => {
+            reply_err(handles, controller_id, envelope, &ErrorCode::StreamNotFound, "stream not found").await;
+        }
+        CloseResult::Closed { producer, consumer } => {
+            notify_peer_closed(handles, &producer, stream_id, "closed").await;
+            notify_peer_closed(handles, &consumer, stream_id, "closed").await;
+            tracing::info!(stream_id = %stream_id, "stream closed by controller");
+            send_to_controller(handles, controller_id, Envelope::ok_response(controller_id.to_string(), envelope.id.clone(), None)).await;
+        }
     }
-    if let Some(ep) = endpoints {
-        notify_peer_closed(handles, &ep.producer, stream_id, "closed").await;
-        notify_peer_closed(handles, &ep.consumer, stream_id, "closed").await;
-    }
-    tracing::info!(stream_id = %stream_id, "stream closed by controller");
-    send_to_controller(handles, controller_id, Envelope::ok_response(controller_id.to_string(), envelope.id.clone(), None)).await;
 }
 
 /// A module acked that it opened its stream endpoint. The stream actor closes the daemon's fds

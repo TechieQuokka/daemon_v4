@@ -164,12 +164,23 @@ serialized ahead of use by the Controller's own request/response flow.
 - **NOT SIEVE-managed.** A stream is a live connection, not a cacheable resource; "idle stream"
   is not a meaningful state. No LRU eviction. Instead: a **plain registry with a concurrent
   open-count capacity limit** (states: open / closed).
+- **Owned by the controller that opened it.** Each registry record carries the opening
+  `controller_id`. This is the unit of isolation across multiple controllers: a `stream_id` is
+  meaningful only to its owner. Only the owner may `stream.close` it; another controller asking to
+  close it gets `STREAM_NOT_FOUND` — indistinguishable from a genuinely absent id, so a controller
+  cannot even probe for another's stream ids. (`stream_id`s are UUIDs, so this is defense in depth,
+  not the only barrier.)
 
 ### 6.4 Teardown & crash
 - Normal: producer closes → consumer sees EOF; both notify daemon or daemon reaps on fd close.
-- Explicit: Controller `stream.close(id)`.
+- Explicit: Controller `stream.close(id)` (owner only — see §6.3).
 - Crash: the dead side's fd is closed by the OS; the surviving side observes EOF / EPIPE; the
   daemon removes the registry entry. No dangling stream, no leaked fd.
+- **Owner disconnect:** when a controller disconnects, the daemon tears down every stream it
+  opened (mirroring crash teardown) and sends each surviving peer `StreamClosed`
+  (`reason = "controller_disconnected"`). Without this, a stream would leak until one of its peer
+  modules happened to crash. This runs in the same disconnect handler that drops the controller's
+  module and bus subscriptions.
 
 ---
 
@@ -287,11 +298,15 @@ analysis" trap of copying stateful code we don't fully re-understand.
 
 - **Language priority.** Rust first (the daemon is Rust; dogfood the Controller SDK in Rust),
   Python second? The base spec lists Python + Rust as priority Module languages.
-- **Language priority.** Rust first (the daemon is Rust; dogfood the Controller SDK in Rust),
-  Python second? The base spec lists Python + Rust as priority Module languages.
-- **`stream_id` / `shm key` namespacing** across multiple Controllers (isolation details).
+- **`stream_id` namespacing across multiple Controllers — RESOLVED (§6.3/§6.4).** Streams are owned
+  by the opening controller: only the owner may close one, others get `STREAM_NOT_FOUND`, and a
+  controller's streams are torn down on its disconnect. `shm` keys are deliberately *not*
+  controller-scoped — shm is module-driven (a module creates the segment; the controller only
+  relays the opaque key), so its isolation lives at the module/segment level, not per controller.
 - **Reconnection** in the Controller SDK: the base spec treats every connection as a blank slate
   (recovery = restart from initial state). Auto-reconnect + re-subscribe would be a pure SDK
-  convenience; decide whether it belongs in v1 of the SDK.
+  convenience; decide whether it belongs in v1 of the SDK. (A clean `Controller::disconnect()` now
+  exists — it closes both socket halves so the daemon runs its disconnect cleanup — which is the
+  first half of a lifecycle story; auto-*reconnect* is still open.)
 - **Toolchain**: Rust `edition = 2024`; pin latest stable crate versions at implementation time.
 ```

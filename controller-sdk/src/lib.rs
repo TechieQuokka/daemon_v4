@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::net::tcp::OwnedWriteHalf;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
 
 use wire::proto_a::{Envelope, MessageType, MessageType as MT};
@@ -81,6 +81,9 @@ struct Inner {
     pending: PendingMap,
     subscriptions: Mutex<Vec<(String, mpsc::Sender<Event>)>>,
     closed: AtomicBool,
+    /// Broadcasts a shutdown request to the reader and writer tasks so both socket halves drop and
+    /// the daemon observes a clean disconnect. See [`Controller::disconnect`].
+    close_tx: watch::Sender<bool>,
     timeout: Duration,
 }
 
@@ -100,17 +103,21 @@ impl Controller {
         let (read_half, write_half) = stream.into_split();
 
         let (writer_tx, writer_rx) = mpsc::channel::<String>(256);
+        let (close_tx, _) = watch::channel(false);
         let inner = Arc::new(Inner {
             name: auth.name.clone(),
             writer_tx,
             pending: Mutex::new(HashMap::new()),
             subscriptions: Mutex::new(Vec::new()),
             closed: AtomicBool::new(false),
+            close_tx,
             timeout: DEFAULT_TIMEOUT,
         });
 
-        tokio::spawn(writer_task(writer_rx, write_half));
-        tokio::spawn(reader_task(read_half, inner.clone()));
+        // `subscribe()` marks the current value as seen, so `changed()` only fires on a real
+        // disconnect request — never spuriously on the initial `false`.
+        tokio::spawn(writer_task(writer_rx, write_half, inner.close_tx.subscribe()));
+        tokio::spawn(reader_task(read_half, inner.clone(), inner.close_tx.subscribe()));
 
         let ctrl = Controller { inner };
         ctrl.authenticate(auth).await?;
@@ -239,6 +246,17 @@ impl Controller {
         self.system("daemon.shutdown", json!({})).await.map(|_| ())
     }
 
+    /// Close this controller's connection to the daemon. Both socket halves drop, so the daemon
+    /// runs its disconnect cleanup — dropping this controller's subscriptions and tearing down every
+    /// stream it opened. In-flight requests fail with [`DaemonError::ConnectionClosed`]. Idempotent;
+    /// further calls return `ConnectionClosed`.
+    pub fn disconnect(&self) {
+        if self.inner.closed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let _ = self.inner.close_tx.send(true);
+    }
+
     /// Send a system action to the daemon and await its response.
     async fn system(&self, action: &str, params: Value) -> Result<Value, DaemonError> {
         self.request(MT::System, Some("daemon"), with_action(action, params)).await
@@ -295,21 +313,32 @@ fn with_action(action: &str, params: Value) -> Value {
     Value::Object(obj)
 }
 
-async fn writer_task(mut rx: mpsc::Receiver<String>, mut write_half: OwnedWriteHalf) {
-    while let Some(line) = rx.recv().await {
-        if write_half.write_all(line.as_bytes()).await.is_err() || write_half.flush().await.is_err() {
-            break;
+async fn writer_task(mut rx: mpsc::Receiver<String>, mut write_half: OwnedWriteHalf, mut close_rx: watch::Receiver<bool>) {
+    loop {
+        tokio::select! {
+            maybe = rx.recv() => {
+                let Some(line) = maybe else { break };
+                if write_half.write_all(line.as_bytes()).await.is_err() || write_half.flush().await.is_err() {
+                    break;
+                }
+            }
+            // A `disconnect()` request: stop writing so the write half drops.
+            _ = close_rx.changed() => break,
         }
     }
 }
 
-async fn reader_task(read_half: tokio::net::tcp::OwnedReadHalf, inner: Arc<Inner>) {
+async fn reader_task(read_half: tokio::net::tcp::OwnedReadHalf, inner: Arc<Inner>, mut close_rx: watch::Receiver<bool>) {
     let mut lines = BufReader::new(read_half).lines();
     loop {
-        match lines.next_line().await {
-            Ok(Some(line)) if !line.trim().is_empty() => dispatch_line(&line, &inner),
-            Ok(Some(_)) => continue,
-            Ok(None) | Err(_) => break,
+        tokio::select! {
+            res = lines.next_line() => match res {
+                Ok(Some(line)) if !line.trim().is_empty() => dispatch_line(&line, &inner),
+                Ok(Some(_)) => continue,
+                Ok(None) | Err(_) => break,
+            },
+            // A `disconnect()` request: stop reading so the read half drops and the socket closes.
+            _ = close_rx.changed() => break,
         }
     }
 
