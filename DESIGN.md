@@ -232,6 +232,24 @@ while let Some(ev) = events.next().await { /* … */ }
   one error type, so `?` composes naturally.
 - **Events are an async stream**, not callbacks — composes with `select!`.
 
+### 7.4 Connection lifecycle (disconnect + reconnect)
+- **`disconnect()`** closes both socket halves (via a `watch` signal to the supervisor) so the
+  daemon runs its disconnect cleanup — dropping this controller's subscriptions and streams (§6.4).
+  In-flight calls fail with `ConnectionClosed`; the call is idempotent.
+- **Auto-reconnect is opt-in** — `connect` never reconnects; `connect_with(addr, auth, policy)`
+  takes a `ReconnectPolicy` (backoff schedule + retry cap). This respects §2.3: reconnect is
+  behavior-changing convenience, so it must be asked for, not assumed.
+- **What a reconnect restores:** transport + re-auth + the controller's **bus and control-plane
+  module subscriptions** (tracked in the SDK, re-issued on the fresh socket). A held `Subscription`
+  therefore survives a daemon bounce without the user re-subscribing. What it does **not** restore:
+  live streams (§6.4 blank-slate rationale) and demand-module lifecycle — a `call` after reconnect
+  may need a fresh `ensure()` if the module was reclaimed. In-flight calls at the drop fail with
+  `ConnectionClosed` (retryable); calls issued during the gap wait for the reconnect (bounded by
+  the request timeout).
+- **Engine shape:** a single **connection supervisor** task owns the socket, runs the read/write
+  `select!` session, and on an unexpected drop reconnects per policy. `writer_tx` stays stable
+  across reconnects, so `Controller` handles never need to be rebuilt.
+
 ---
 
 ## 8. Module SDK
@@ -303,10 +321,16 @@ analysis" trap of copying stateful code we don't fully re-understand.
   controller's streams are torn down on its disconnect. `shm` keys are deliberately *not*
   controller-scoped — shm is module-driven (a module creates the segment; the controller only
   relays the opaque key), so its isolation lives at the module/segment level, not per controller.
-- **Reconnection** in the Controller SDK: the base spec treats every connection as a blank slate
-  (recovery = restart from initial state). Auto-reconnect + re-subscribe would be a pure SDK
-  convenience; decide whether it belongs in v1 of the SDK. (A clean `Controller::disconnect()` now
-  exists — it closes both socket halves so the daemon runs its disconnect cleanup — which is the
-  first half of a lifecycle story; auto-*reconnect* is still open.)
+- **Reconnection in the Controller SDK — RESOLVED (opt-in, §7.4).** The base spec treats every
+  connection as a blank slate (recovery = restart from initial state), so reconnect is a pure SDK
+  convenience and is therefore **opt-in** (consistent with "explicit intent over hidden magic"):
+  `connect` never reconnects; `connect_with(addr, auth, ReconnectPolicy)` does. On an unexpected
+  drop the SDK re-dials with exponential backoff, re-authenticates, and **restores its bus + module
+  subscriptions** so a held `Subscription` keeps delivering — the user never re-subscribes. In-flight
+  calls fail with `ConnectionClosed` (retryable); `disconnect()` cancels any pending reconnect. Live
+  *streams* are deliberately NOT restored (they need module fds + fresh `stream_id`s, and the daemon
+  is a blank slate on the new connection) — re-open them explicitly. The engine became a single
+  **connection supervisor** task (owns the socket, runs a `select!` session, reconnects) so the
+  socket can be swapped while `writer_tx` stays stable.
 - **Toolchain**: Rust `edition = 2024`; pin latest stable crate versions at implementation time.
 ```
