@@ -1,18 +1,24 @@
 //! Deterministic Protocol A <-> B transformation (base spec §6.4). Ported from V3.
 //! Pure functions: no side effects, no conditional business logic.
 
-use crate::protocol::proto_a::Envelope;
-use crate::protocol::proto_b::DaemonCmd;
+use crate::proto_a::Envelope;
+use crate::proto_b::DaemonCmd;
 use serde_json::Value;
 
 // TCP command envelope -> Pipe command (§6.4)
 pub fn envelope_to_pipe_cmd(envelope: &Envelope) -> DaemonCmd {
-    let payload = envelope.payload.clone().unwrap_or(Value::Object(Default::default()));
+    let mut payload = envelope.payload.clone().unwrap_or(Value::Object(Default::default()));
     let action = payload
         .get("action")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    // `action` becomes its own field on the pipe command; strip it from the flattened `payload`
+    // so the two never collide on the wire (a duplicate `action` key breaks Module SDK parsing)
+    // and the handler receives exactly the command arguments.
+    if let Some(obj) = payload.as_object_mut() {
+        obj.remove("action");
+    }
     DaemonCmd::Command {
         id: envelope.id.clone().unwrap_or_default(),
         from: envelope.from.clone(),
@@ -28,7 +34,7 @@ pub fn pipe_response_to_envelope(
     id: &str,
     data: Option<Value>,
 ) -> Envelope {
-    use crate::protocol::proto_a::MessageType;
+    use crate::proto_a::MessageType;
     Envelope {
         v: 1,
         msg_type: MessageType::Response,
@@ -48,7 +54,7 @@ pub fn pipe_error_to_envelope(
     code: &str,
     msg: &str,
 ) -> Envelope {
-    use crate::protocol::proto_a::{ErrorInfo, MessageType};
+    use crate::proto_a::{ErrorInfo, MessageType};
     Envelope {
         v: 1,
         msg_type: MessageType::Response,
@@ -86,7 +92,7 @@ pub fn publish_to_pipe_event(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::proto_a::{Envelope, MessageType};
+    use crate::proto_a::{Envelope, MessageType};
     use serde_json::json;
 
     fn make_command_envelope() -> Envelope {
@@ -113,6 +119,8 @@ mod tests {
                 assert_eq!(action, "add");
                 assert_eq!(payload["a"], 1);
                 assert_eq!(payload["b"], 2);
+                // `action` must be stripped from payload so it doesn't duplicate the field on wire.
+                assert!(payload.get("action").is_none());
             }
             _ => panic!("expected Command"),
         }

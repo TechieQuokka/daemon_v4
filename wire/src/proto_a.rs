@@ -86,7 +86,7 @@ impl Envelope {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum SystemAction {
     Auth {
@@ -119,6 +119,10 @@ pub enum SystemAction {
     StatusQuery,
     #[serde(rename = "daemon.shutdown")]
     DaemonShutdown,
+    #[serde(rename = "stream.open")]
+    StreamOpen { producer: String, consumer: String },
+    #[serde(rename = "stream.close")]
+    StreamClose { stream_id: String },
 }
 
 #[cfg(test)]
@@ -202,10 +206,24 @@ mod tests {
             json!({"action": "bus.unsubscribe", "topic": "calc.*"}),
             json!({"action": "status.query"}),
             json!({"action": "daemon.shutdown"}),
+            json!({"action": "stream.open", "producer": "cam", "consumer": "enc"}),
+            json!({"action": "stream.close", "stream_id": "s-1"}),
         ];
         for case in cases {
             assert!(serde_json::from_value::<SystemAction>(case.clone()).is_ok(),
                 "failed to parse: {}", case);
+        }
+    }
+
+    #[test]
+    fn system_action_parse_stream_open() {
+        let v = json!({"action": "stream.open", "producer": "cam", "consumer": "enc"});
+        match serde_json::from_value::<SystemAction>(v).unwrap() {
+            SystemAction::StreamOpen { producer, consumer } => {
+                assert_eq!(producer, "cam");
+                assert_eq!(consumer, "enc");
+            }
+            _ => panic!("expected StreamOpen"),
         }
     }
 }

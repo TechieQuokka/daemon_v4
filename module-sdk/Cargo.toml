@@ -1,0 +1,20 @@
+# Module SDK (DESIGN.md §8) — the symmetric twin of the Controller SDK. A module author writes
+# handlers with `ModuleBuilder` and calls `.run().await`; the SDK owns the stdin reader / stdout
+# writer tasks and the Protocol B ceremony. Depends on the shared `wire` crate so the module's
+# view of the protocol can never drift from the daemon's.
+[package]
+name = "module-sdk"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "module_sdk"
+path = "src/lib.rs"
+
+[dependencies]
+wire = { path = "../wire" }
+tokio.workspace = true
+serde_json.workspace = true
+libc.workspace = true
+uuid.workspace = true

@@ -2,7 +2,7 @@
 # See DESIGN.md for the architecture this implements.
 [workspace]
 resolver = "3"
-members = ["daemon"]
+members = ["wire", "daemon", "module-sdk", "controller-sdk"]
 
 [workspace.package]
 version = "4.0.0"

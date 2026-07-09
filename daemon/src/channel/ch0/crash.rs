@@ -8,6 +8,7 @@ use crate::error::ErrorCode;
 use crate::module::ModuleStatus;
 use crate::module::state_machine::Transition;
 use crate::protocol::proto_a::Envelope;
+use crate::protocol::proto_b::DaemonCmd;
 use std::collections::HashSet;
 
 pub async fn handle_module_crashed(module_id: &str, pid: u32, handles: &Handles) {
@@ -18,6 +19,10 @@ pub async fn handle_module_crashed(module_id: &str, pid: u32, handles: &Handles)
     if rec.pid != Some(pid) {
         return;
     }
+
+    // Tear down any streams this module was part of and tell the surviving peers to release their
+    // fds (the OS already closed the dead side's end; this just cleans the registry + notifies).
+    tear_down_streams(module_id, handles).await;
 
     match rec.status {
         ModuleStatus::Stopping => {
@@ -80,4 +85,14 @@ pub async fn handle_module_init_timeout(module_id: &str, pid: u32, handles: &Han
 async fn notify_crashed(handles: &Handles, controller_id: &str, module_id: &str) {
     let env = Envelope::error_response(controller_id.to_string(), None, &ErrorCode::ModuleCrashed.to_string(), &format!("module '{module_id}' crashed"));
     send_to_controller(handles, controller_id, env).await;
+}
+
+/// Remove every stream the module was part of; notify each surviving peer to release its fd.
+async fn tear_down_streams(module_id: &str, handles: &Handles) {
+    for (stream_id, peer) in handles.streams.remove_by_module(module_id).await {
+        if let Some(tx) = handles.modules.get_stdin_tx(&peer).await {
+            let _ = tx.try_send(DaemonCmd::StreamClosed { stream_id: stream_id.clone(), reason: "peer_crashed".into() }.serialize_line());
+        }
+        tracing::info!(stream_id = %stream_id, crashed = %module_id, peer = %peer, "stream torn down (peer crashed)");
+    }
 }

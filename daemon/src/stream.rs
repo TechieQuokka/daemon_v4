@@ -7,14 +7,9 @@
 //! Handshake: the daemon holds both pipe fds until BOTH endpoints have attached (opened their
 //! `/proc` path), then closes its copies so the producer's EOF can reach the consumer.
 
+use crate::types::StreamRole;
 use std::collections::HashMap;
 use std::os::unix::io::RawFd;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StreamRole {
-    Producer,
-    Consumer,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamState {

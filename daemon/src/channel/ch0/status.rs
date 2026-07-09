@@ -32,6 +32,7 @@ pub async fn handle_status_query(controller_id: &str, envelope: &Envelope, handl
         .collect();
 
     let shm_stats = handles.shm.stats().await;
+    let stream_count = handles.streams.count().await;
     let bus_subscriber_count = handles.bus.subscriber_count().await;
     let bus_stats = handles.bus.stats().await;
     let bus_queue_sizes: Vec<Value> = bus_stats.iter().map(|(id, size, _)| json!({ "id": id, "size": size })).collect();
@@ -59,6 +60,10 @@ pub async fn handle_status_query(controller_id: &str, envelope: &Envelope, handl
             "subscriber_count": bus_subscriber_count,
             "queue_sizes": bus_queue_sizes,
             "drop_counts": bus_drop_counts,
+        },
+        "streams": {
+            "count": stream_count,
+            "capacity": handles.config.streams.max_concurrent,
         },
         "daemon": {
             "uptime_secs": handles.started_at.elapsed().as_secs(),

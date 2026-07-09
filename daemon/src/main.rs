@@ -153,9 +153,10 @@ async fn run_shutdown(handles: &Handles) {
     }
     tracing::info!("shutdown phase 3: controllers disconnected");
 
-    // Phase 4: close all shared memory.
+    // Phase 4: close all shared memory + streams (data-plane resources).
     with_timeout(handles.shm.close_all(), "shm close_all").await;
-    tracing::info!("shutdown phase 4: shm closed");
+    with_timeout(handles.streams.close_all(), "streams close_all").await;
+    tracing::info!("shutdown phase 4: shm + streams closed");
 
     // Phase 5: stop modules — demand first, then persistent (§7.3).
     stop_modules(handles).await;

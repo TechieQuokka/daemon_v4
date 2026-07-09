@@ -1,0 +1,21 @@
+# Controller SDK (DESIGN.md §7) — V4's heart. Turns raw Protocol A (TCP JSON) into an organic
+# async API and is the structural mirror of the Module SDK, resolving the root-cause asymmetry that
+# made V3 controllers re-implement auth / id-matching / subscribe by hand. Depends on the shared
+# `wire` crate so the controller's view of the protocol can never drift from the daemon's.
+[package]
+name = "controller-sdk"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "controller_sdk"
+path = "src/lib.rs"
+
+[dependencies]
+wire = { path = "../wire" }
+tokio.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
