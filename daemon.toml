@@ -31,6 +31,16 @@ enabled = true
 name = "my_controller"
 token = "secret_token"
 
+# Extra identities used by the controller-sdk examples (isolation uses alice + bob,
+# reconnect uses alice). Harmless to keep; remove for a real deployment.
+[[auth.tokens]]
+name = "alice"
+token = "secret_token"
+
+[[auth.tokens]]
+name = "bob"
+token = "secret_token"
+
 # Module registry — metadata only. Example:
 # [[modules]]
 # name = "calc"

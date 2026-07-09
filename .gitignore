@@ -3,3 +3,9 @@
 
 # Backtrace / debug artifacts
 *.log
+
+# Python build/cache artifacts
+__pycache__/
+*.pyc
+/python-module-sdk/dist
+/python-module-sdk/*.egg-info

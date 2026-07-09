@@ -164,12 +164,23 @@ serialized ahead of use by the Controller's own request/response flow.
 - **NOT SIEVE-managed.** A stream is a live connection, not a cacheable resource; "idle stream"
   is not a meaningful state. No LRU eviction. Instead: a **plain registry with a concurrent
   open-count capacity limit** (states: open / closed).
+- **Owned by the controller that opened it.** Each registry record carries the opening
+  `controller_id`. This is the unit of isolation across multiple controllers: a `stream_id` is
+  meaningful only to its owner. Only the owner may `stream.close` it; another controller asking to
+  close it gets `STREAM_NOT_FOUND` — indistinguishable from a genuinely absent id, so a controller
+  cannot even probe for another's stream ids. (`stream_id`s are UUIDs, so this is defense in depth,
+  not the only barrier.)
 
 ### 6.4 Teardown & crash
 - Normal: producer closes → consumer sees EOF; both notify daemon or daemon reaps on fd close.
-- Explicit: Controller `stream.close(id)`.
+- Explicit: Controller `stream.close(id)` (owner only — see §6.3).
 - Crash: the dead side's fd is closed by the OS; the surviving side observes EOF / EPIPE; the
   daemon removes the registry entry. No dangling stream, no leaked fd.
+- **Owner disconnect:** when a controller disconnects, the daemon tears down every stream it
+  opened (mirroring crash teardown) and sends each surviving peer `StreamClosed`
+  (`reason = "controller_disconnected"`). Without this, a stream would leak until one of its peer
+  modules happened to crash. This runs in the same disconnect handler that drops the controller's
+  module and bus subscriptions.
 
 ---
 
@@ -221,6 +232,24 @@ while let Some(ev) = events.next().await { /* … */ }
   one error type, so `?` composes naturally.
 - **Events are an async stream**, not callbacks — composes with `select!`.
 
+### 7.4 Connection lifecycle (disconnect + reconnect)
+- **`disconnect()`** closes both socket halves (via a `watch` signal to the supervisor) so the
+  daemon runs its disconnect cleanup — dropping this controller's subscriptions and streams (§6.4).
+  In-flight calls fail with `ConnectionClosed`; the call is idempotent.
+- **Auto-reconnect is opt-in** — `connect` never reconnects; `connect_with(addr, auth, policy)`
+  takes a `ReconnectPolicy` (backoff schedule + retry cap). This respects §2.3: reconnect is
+  behavior-changing convenience, so it must be asked for, not assumed.
+- **What a reconnect restores:** transport + re-auth + the controller's **bus and control-plane
+  module subscriptions** (tracked in the SDK, re-issued on the fresh socket). A held `Subscription`
+  therefore survives a daemon bounce without the user re-subscribing. What it does **not** restore:
+  live streams (§6.4 blank-slate rationale) and demand-module lifecycle — a `call` after reconnect
+  may need a fresh `ensure()` if the module was reclaimed. In-flight calls at the drop fail with
+  `ConnectionClosed` (retryable); calls issued during the gap wait for the reconnect (bounded by
+  the request timeout).
+- **Engine shape:** a single **connection supervisor** task owns the socket, runs the read/write
+  `select!` session, and on an unexpected drop reconnects per policy. `writer_tx` stays stable
+  across reconnects, so `Controller` handles never need to be rebuilt.
+
 ---
 
 ## 8. Module SDK
@@ -235,6 +264,18 @@ data**, so a module developer never touches the raw ceremony:
 - **stream**: when the daemon delivers a stream endpoint, the SDK hands the handler a
   readable/writable stream handle (`write(chunk)` / `read()`), hiding the fd and the `/proc`
   open.
+
+### 8.1 Python Module SDK (§11 "language priority")
+
+A second Module SDK in Python (`python-module-sdk`, import `module_sdk`), the language twin of
+the Rust one. Same design — async handlers, a single serialized stdout writer, per-command
+concurrency — expressed in **asyncio**, and **pure standard library** (`asyncio`/`mmap`/`os`, no
+third-party deps). It speaks the identical newline-JSON Protocol B, so a Python module is
+indistinguishable from a Rust one on the wire: the Rust Controller SDK e2e drives the Python
+`streamer` example through call / stream / events / shm-relay unchanged. Handlers are registered
+as decorators (`@module.on_command("add")`), shm buffers expose a `memoryview`, and stream
+endpoints are asyncio pipes (`StreamWriter`/`StreamReader`). The daemon launches it as any other
+module (`Command::new(path)` on an executable script), so nothing daemon-side is Python-aware.
 
 ---
 
@@ -285,13 +326,25 @@ analysis" trap of copying stateful code we don't fully re-understand.
 
 ## 11. Open Questions
 
-- **Language priority.** Rust first (the daemon is Rust; dogfood the Controller SDK in Rust),
-  Python second? The base spec lists Python + Rust as priority Module languages.
-- **Language priority.** Rust first (the daemon is Rust; dogfood the Controller SDK in Rust),
-  Python second? The base spec lists Python + Rust as priority Module languages.
-- **`stream_id` / `shm key` namespacing** across multiple Controllers (isolation details).
-- **Reconnection** in the Controller SDK: the base spec treats every connection as a blank slate
-  (recovery = restart from initial state). Auto-reconnect + re-subscribe would be a pure SDK
-  convenience; decide whether it belongs in v1 of the SDK.
+- **Language priority — RESOLVED (§8.1).** Rust first (daemon + both SDKs), Python second: the
+  Module SDK now also exists in Python (`python-module-sdk`), proven wire-compatible against the
+  Rust Controller SDK. A Python *Controller* SDK remains possible future work but is lower value
+  (controllers are typically the app being built, not a reusable module).
+- **`stream_id` namespacing across multiple Controllers — RESOLVED (§6.3/§6.4).** Streams are owned
+  by the opening controller: only the owner may close one, others get `STREAM_NOT_FOUND`, and a
+  controller's streams are torn down on its disconnect. `shm` keys are deliberately *not*
+  controller-scoped — shm is module-driven (a module creates the segment; the controller only
+  relays the opaque key), so its isolation lives at the module/segment level, not per controller.
+- **Reconnection in the Controller SDK — RESOLVED (opt-in, §7.4).** The base spec treats every
+  connection as a blank slate (recovery = restart from initial state), so reconnect is a pure SDK
+  convenience and is therefore **opt-in** (consistent with "explicit intent over hidden magic"):
+  `connect` never reconnects; `connect_with(addr, auth, ReconnectPolicy)` does. On an unexpected
+  drop the SDK re-dials with exponential backoff, re-authenticates, and **restores its bus + module
+  subscriptions** so a held `Subscription` keeps delivering — the user never re-subscribes. In-flight
+  calls fail with `ConnectionClosed` (retryable); `disconnect()` cancels any pending reconnect. Live
+  *streams* are deliberately NOT restored (they need module fds + fresh `stream_id`s, and the daemon
+  is a blank slate on the new connection) — re-open them explicitly. The engine became a single
+  **connection supervisor** task (owns the socket, runs a `select!` session, reconnects) so the
+  socket can be swapped while `writer_tx` stays stable.
 - **Toolchain**: Rust `edition = 2024`; pin latest stable crate versions at implementation time.
 ```
