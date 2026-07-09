@@ -29,9 +29,11 @@ the daemon's purity. The design is captured in [`DESIGN.md`](DESIGN.md) — the 
 - **Daemon core: complete and running.** Protocol, domain, bus, actors, the three-channel pipeline,
   TCP listener, config, and the six-phase shutdown are implemented, unit-tested, clippy-clean, and
   smoke-tested end-to-end.
-- **Streaming:** primitive/registry foundation in place; the endpoint handshake protocol is in
-  progress.
-- **SDKs** (Module + the new Controller SDK) are the next milestones.
+- **Streaming: complete.** The full open/attach/close handshake is implemented and proven e2e, with
+  per-controller stream ownership + isolation.
+- **SDKs: complete.** The Module SDK (Rust **and** Python) and the Controller SDK (with opt-in
+  auto-reconnect) are done, and `call` / `stream` / events / shm-relay are all proven end-to-end —
+  including the Rust controller driving Python modules unchanged.
 
 ## Build & run
 
@@ -41,7 +43,25 @@ cargo test
 cargo run -p daemon -- --config daemon.toml
 ```
 
-Configuration lives in [`daemon.toml`](daemon.toml).
+Configuration lives in [`daemon.toml`](daemon.toml). New here? Start with the
+**[end-to-end guide](docs/GUIDE.md)**.
+
+## Documentation
+
+- **[End-to-end guide](docs/GUIDE.md)** — run the daemon, write a module + controller, use every verb.
+- **[DESIGN.md](DESIGN.md)** — the architecture and every design decision (single source of truth).
+- SDK references: **[Module SDK (Rust)](module-sdk/README.md)** ·
+  **[Controller SDK](controller-sdk/README.md)** · **[Module SDK (Python)](python-module-sdk/README.md)**.
+
+## Workspace layout
+
+| Crate / package | Role |
+|---|---|
+| [`daemon`](daemon) | The pure message-router daemon (binary). |
+| [`wire`](wire) | Shared protocol types — the single source of truth for both sides of every boundary. |
+| [`module-sdk`](module-sdk) | Rust Module SDK — write modules with async handlers. |
+| [`controller-sdk`](controller-sdk) | Controller SDK — orchestrate the daemon over TCP. |
+| [`python-module-sdk`](python-module-sdk) | Python Module SDK — wire-compatible with the Rust one. |
 
 ## Tech stack
 
